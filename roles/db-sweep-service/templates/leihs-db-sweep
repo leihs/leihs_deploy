@@ -3,7 +3,7 @@
 
 set -euxo pipefail
 
-psql --port 5415 -d {{database_name}} <<'SQL'
+psql --port 5415 -v ON_ERROR_STOP=1 -d {{database_name}} <<'SQL'
 
 -- 1. Delete user_sessions older than 30 days
 DELETE FROM user_sessions
@@ -37,4 +37,41 @@ WHERE NOT EXISTS (
   WHERE audited_changes.txid = audited_requests.txid
 );
 
+{% if db_sweep_anonymize_users_enabled %}
+-- 5. Anonymize users disabled for more than {{db_sweep_anonymize_users_after}} without open contracts;
+--    the row is kept since contracts, reservations and orders refer to it;
+--    delegations are no persons (and must keep their name)
+UPDATE users
+SET firstname       = NULL,
+    lastname        = NULL,
+    email           = NULL,
+    secondary_email = NULL,
+    login           = NULL,
+    phone           = NULL,
+    address         = NULL,
+    city            = NULL,
+    zip             = NULL,
+    country         = NULL,
+    badge_id        = NULL,
+    url             = NULL,
+    img256_url      = NULL,
+    img32_url       = NULL,
+    img_digest      = NULL,
+    extended_info   = NULL
+WHERE account_enabled = false
+  AND account_disabled_at < NOW() - INTERVAL '{{db_sweep_anonymize_users_after}}'
+  AND delegator_user_id IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM contracts
+    WHERE contracts.user_id = users.id
+      AND contracts.state = 'open'
+  )
+  AND (firstname IS NOT NULL OR lastname IS NOT NULL OR email IS NOT NULL
+       OR secondary_email IS NOT NULL OR login IS NOT NULL OR phone IS NOT NULL
+       OR address IS NOT NULL OR city IS NOT NULL OR zip IS NOT NULL
+       OR country IS NOT NULL OR badge_id IS NOT NULL OR url IS NOT NULL
+       OR img256_url IS NOT NULL OR img32_url IS NOT NULL OR img_digest IS NOT NULL
+       OR extended_info IS NOT NULL);
+
+{% endif %}
 SQL

@@ -1,1 +1,6 @@
 db_sweep_service_enabled: yes
+
+# anonymize users whose account has been disabled for longer than this period
+# (the row is kept since contracts, reservations and orders refer to it)
+db_sweep_anonymize_users_enabled: yes
+db_sweep_anonymize_users_after: 2 years
