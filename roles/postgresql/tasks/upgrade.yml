@@ -43,6 +43,40 @@
   when: pg_old_version != ''
   block:
 
+    # a run killed by a CI timeout leaves its async dump or restore running
+    - name: no dump or restore of an earlier run is still running
+      shell: |
+        if pgrep -a -x 'pg_dump|pg_restore|vacuumdb'; then
+          echo "wait for the processes above to finish (or stop them) and rerun" >&2
+          exit 1
+        fi
+      changed_when: false
+
+    # the old cluster is the source of truth as long as it holds the leihs
+    # database; the copy on {{postgres_version}} and the dump of an earlier
+    # attempt are leftovers and would make the free space check fail
+    - name: remove the leftovers of an earlier attempt
+      become: true
+      become_user: postgres
+      shell: |
+        set -euo pipefail
+        rm -f {{pg_upgrade_dir}}/{{database_name}}.pgbin {{pg_upgrade_dir}}/roles.sql
+        [ -e /etc/postgresql/{{postgres_version}}/main/postgresql.conf ] || exit 0
+        psql="{{pg_new_bin}}/psql --port {{database_port}} -XAtq -d postgres"
+        if [ -n "$($psql -c "SELECT 1 FROM pg_database WHERE datname = '{{database_name}}'")" ]; then
+          clients=$($psql -c "SELECT count(*) FROM pg_stat_activity WHERE datname = '{{database_name}}'")
+          if [ "${clients}" != 0 ]; then
+            echo "{{database_name}} on {{postgres_version}} has ${clients} clients, it is in use" >&2
+            exit 1
+          fi
+          {{pg_new_bin}}/dropdb --port {{database_port}} --force {{database_name}}
+          echo "dropped the leftover {{database_name}} on {{postgres_version}}"
+        fi
+      args:
+        executable: /bin/bash
+      register: pg_leftovers
+      changed_when: "'dropped' in pg_leftovers.stdout"
+
     - name: check free space (new cluster plus dump, about twice the database)
       become: true
       become_user: postgres
@@ -57,101 +91,154 @@
         executable: /bin/bash
       changed_when: false
 
+    # while the services still run: installing the package starts
+    # postgresql.service, which pulls in the old cluster, leihs-migration and
+    # with it all leihs services
+    - include_tasks: install.yml
+
     - name: stop the leihs services
       include_role:
         name: stop-services
 
-    - include_tasks: install.yml
+    - name: dump and restore
+      block:
 
-    - name: upgrade directory (dump stays here as a fallback)
-      file:
-        path: "{{pg_upgrade_dir}}"
-        state: directory
-        owner: postgres
-        group: postgres
-        mode: '0700'
+        # the guarantee that nothing written after the dump gets lost, should
+        # anything start the services again
+        - name: make the leihs database on {{pg_old_version}} read-only
+          become: true
+          become_user: postgres
+          shell: |
+            set -euo pipefail
+            psql="/usr/lib/postgresql/{{pg_old_version}}/bin/psql --port {{pg_old_port}} -XAtq -d postgres"
+            $psql -c "ALTER DATABASE {{database_name}} SET default_transaction_read_only = on"
+            $psql -c "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+                      WHERE datname = '{{database_name}}' AND pid <> pg_backend_pid()" > /dev/null
+          args:
+            executable: /bin/bash
 
-    - name: dump roles from {{pg_old_version}}
-      become: true
-      become_user: postgres
-      shell: >
-        {{pg_new_bin}}/pg_dumpall --port {{pg_old_port}} --roles-only
-        --file {{pg_upgrade_dir}}/roles.sql
+        - name: no leihs service is running
+          shell: systemctl list-units 'leihs-*.service' --state=active --no-legend --plain
+          register: pg_active_leihs_services
+          changed_when: false
+          failed_when: pg_active_leihs_services.stdout | trim != ''
 
-    - name: create the roles on {{postgres_version}}
-      become: true
-      become_user: postgres
-      shell: >
-        {{pg_new_bin}}/psql --port {{database_port}} -X -d postgres
-        -f {{pg_upgrade_dir}}/roles.sql
-      register: pg_roles_restore
-      # roles that exist already (postgres, or all of them on a rerun) are fine
-      failed_when: >
-        pg_roles_restore.rc != 0 or
-        (pg_roles_restore.stderr_lines | select('search', 'ERROR')
-          | reject('search', 'already exists') | list | length > 0)
+        - name: upgrade directory (dump stays here as a fallback)
+          file:
+            path: "{{pg_upgrade_dir}}"
+            state: directory
+            owner: postgres
+            group: postgres
+            mode: '0700'
 
-    - name: dump the leihs database from {{pg_old_version}}
-      become: true
-      become_user: postgres
-      shell: >
-        {{pg_new_bin}}/pg_dump --port {{pg_old_port}} --format custom
-        --file {{pg_upgrade_dir}}/{{database_name}}.pgbin {{database_name}}
-      async: 7200
-      poll: 10
+        - name: dump roles from {{pg_old_version}}
+          become: true
+          become_user: postgres
+          shell: >
+            {{pg_new_bin}}/pg_dumpall --port {{pg_old_port}} --roles-only
+            --file {{pg_upgrade_dir}}/roles.sql
 
-    - name: create the database on {{postgres_version}} with ICU collation
-      become: true
-      become_user: postgres
-      shell: |
-        set -euo pipefail
-        {{pg_new_bin}}/dropdb --port {{database_port}} --if-exists {{database_name}}
-        {{pg_new_bin}}/createdb --port {{database_port}} \
-          --owner {{pg_old_database_owner}} --encoding UTF8 --template template0 \
-          --locale-provider icu --icu-locale de-CH \
-          --lc-collate de_CH.UTF-8 --lc-ctype de_CH.UTF-8 \
-          {{database_name}}
-      args:
-        executable: /bin/bash
+        - name: create the roles on {{postgres_version}}
+          become: true
+          become_user: postgres
+          shell: >
+            {{pg_new_bin}}/psql --port {{database_port}} -X -d postgres
+            -f {{pg_upgrade_dir}}/roles.sql
+          register: pg_roles_restore
+          # roles that exist already (postgres, or all of them on a rerun) are fine
+          failed_when: >
+            pg_roles_restore.rc != 0 or
+            (pg_roles_restore.stderr_lines | select('search', 'ERROR')
+              | reject('search', 'already exists') | list | length > 0)
 
-    - name: restore the leihs database
-      become: true
-      become_user: postgres
-      shell: >
-        {{pg_new_bin}}/pg_restore --port {{database_port}}
-        --dbname {{database_name}} --exit-on-error --single-transaction
-        {{pg_upgrade_dir}}/{{database_name}}.pgbin
-      async: 7200
-      poll: 10
+        # zstd: gzip made the dump CPU bound (20 minutes for 27 GB on 2 cores);
+        # the attachments and images are base64 and hardly compress anyway
+        - name: dump the leihs database from {{pg_old_version}}
+          become: true
+          become_user: postgres
+          shell: >
+            {{pg_new_bin}}/pg_dump --port {{pg_old_port}} --format custom
+            --compress=zstd:1
+            --file {{pg_upgrade_dir}}/{{database_name}}.pgbin {{database_name}}
+          async: 7200
+          poll: 10
 
-    - name: update planner statistics
-      become: true
-      become_user: postgres
-      shell: >
-        {{pg_new_bin}}/vacuumdb --port {{database_port}}
-        --dbname {{database_name}} --analyze-in-stages
-      async: 3600
-      poll: 10
+        - name: create the database on {{postgres_version}} with ICU collation
+          become: true
+          become_user: postgres
+          shell: |
+            set -euo pipefail
+            {{pg_new_bin}}/dropdb --port {{database_port}} --if-exists {{database_name}}
+            {{pg_new_bin}}/createdb --port {{database_port}} \
+              --owner {{pg_old_database_owner}} --encoding UTF8 --template template0 \
+              --locale-provider icu --icu-locale de-CH \
+              --lc-collate de_CH.UTF-8 --lc-ctype de_CH.UTF-8 \
+              {{database_name}}
+          args:
+            executable: /bin/bash
 
-    - name: compare the row counts of all tables
-      become: true
-      become_user: postgres
-      shell: |
-        set -euo pipefail
-        q="SELECT table_name || ' ' || (xpath('/row/c/text()', query_to_xml(
-             format('SELECT count(*) AS c FROM %I.%I', table_schema, table_name),
-             false, true, '')))[1]::text
-           FROM information_schema.tables
-           WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
-           ORDER BY 1"
-        diff <({{pg_new_bin}}/psql --port {{pg_old_port}} -XAtq -d {{database_name}} -c "$q") \
-             <({{pg_new_bin}}/psql --port {{database_port}} -XAtq -d {{database_name}} -c "$q")
-        echo "row counts of $({{pg_new_bin}}/psql --port {{database_port}} -XAtq -d {{database_name}} -c "$q" | wc -l) tables match"
-      args:
-        executable: /bin/bash
-      async: 3600
-      poll: 10
-      changed_when: false
+        - name: restore the leihs database
+          become: true
+          become_user: postgres
+          shell: >
+            {{pg_new_bin}}/pg_restore --port {{database_port}}
+            --dbname {{database_name}} --exit-on-error --single-transaction
+            {{pg_upgrade_dir}}/{{database_name}}.pgbin
+          async: 7200
+          poll: 10
+
+        - name: the database on {{postgres_version}} is writable
+          become: true
+          become_user: postgres
+          shell: >
+            {{pg_new_bin}}/psql --port {{database_port}} -XAtq -d postgres
+            -c "ALTER DATABASE {{database_name}} RESET default_transaction_read_only"
+
+        - name: update planner statistics
+          become: true
+          become_user: postgres
+          shell: >
+            {{pg_new_bin}}/vacuumdb --port {{database_port}}
+            --dbname {{database_name}} --analyze-in-stages
+          async: 3600
+          poll: 10
+
+        - name: compare the row counts of all tables
+          become: true
+          become_user: postgres
+          shell: |
+            set -euo pipefail
+            q="SELECT table_name || ' ' || (xpath('/row/c/text()', query_to_xml(
+                 format('SELECT count(*) AS c FROM %I.%I', table_schema, table_name),
+                 false, true, '')))[1]::text
+               FROM information_schema.tables
+               WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+               ORDER BY 1"
+            diff <({{pg_new_bin}}/psql --port {{pg_old_port}} -XAtq -d {{database_name}} -c "$q") \
+                 <({{pg_new_bin}}/psql --port {{database_port}} -XAtq -d {{database_name}} -c "$q")
+            echo "row counts of $({{pg_new_bin}}/psql --port {{database_port}} -XAtq -d {{database_name}} -c "$q" | wc -l) tables match"
+          args:
+            executable: /bin/bash
+          async: 3600
+          poll: 10
+          changed_when: false
+
+      rescue:
+
+        # the old cluster stays the source of truth
+        - name: make the leihs database on {{pg_old_version}} writable again
+          become: true
+          become_user: postgres
+          shell: >
+            /usr/lib/postgresql/{{pg_old_version}}/bin/psql --port {{pg_old_port}} -XAtq -d postgres
+            -c "ALTER DATABASE {{database_name}} RESET default_transaction_read_only"
+
+        - name: upgrade failed
+          fail:
+            msg: >
+              The upgrade to {{postgres_version}} failed (see above); the leihs
+              database on {{pg_old_version}} is writable again, the services are
+              stopped.
 
 - name: drop the clusters of versions below {{postgres_version}}
   shell: |
