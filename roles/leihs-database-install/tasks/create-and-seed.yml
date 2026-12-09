@@ -2,7 +2,7 @@
   changed_when: false
   register: check_existing_database
   shell: |
-    psql --port 5415 -AXtq -c \
+    psql --port {{database_port}} -AXtq -c \
       "SELECT 'already exists' FROM pg_database WHERE datname = '{{database_name}}';"
 
 - name: copy structure and seeds to remote
@@ -18,7 +18,7 @@
   when: '"already exists" not in check_existing_database.stdout'
   postgresql_db:
     name: "{{database_name}}"
-    login_port: 5415
+    login_port: "{{database_port}}"
     locale_provider: icu
     icu_locale: de-CH
     encoding: UTF8
@@ -34,10 +34,10 @@
     #!/usr/bin/env bash
     set -euo pipefail
     /usr/lib/postgresql/{{postgres_version}}/bin/psql \
-      -d '{{database_name}}' --port 5415 \
+      -d '{{database_name}}' --port {{database_port}} \
       -f '/tmp/structure.sql'
     /usr/lib/postgresql/{{postgres_version}}/bin/psql \
-      -d '{{database_name}}' --port 5415 \
+      -d '{{database_name}}' --port {{database_port}} \
       -c 'SET session_replication_role = REPLICA;' \
       -f '/tmp/seeds.sql' \
       -c 'SET session_replication_role = DEFAULT;'

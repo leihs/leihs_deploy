@@ -1,0 +1,183 @@
+# Upgrade from the newest installed older PostgreSQL (15, or 16 after the
+# trixie upgrade) to {{postgres_version}} by a full dump and restore into a new
+# database (ICU collation, data checksums as initdb sets them for the new
+# version). Only after the row counts of all tables match are the clusters and
+# packages of all versions below {{postgres_version}} removed. Safe to rerun
+# until then: the old cluster stays the source of truth.
+
+- set_fact:
+    pg_new_bin: /usr/lib/postgresql/{{postgres_version}}/bin
+    pg_upgrade_dir: /var/lib/postgresql/upgrade-to-{{postgres_version}}
+
+# the newest cluster below {{postgres_version}} holding the leihs database is the
+# source; fails if one of them is not online since the clusters get dropped below
+- name: find the old cluster holding the leihs database
+  become: true
+  become_user: postgres
+  shell: |
+    set -euo pipefail
+    pg_lsclusters --no-header | sort -n -r | while read -r version cluster port status rest; do
+      [ "${version}" -lt {{postgres_version}} ] || continue
+      if [ "${status}" != online ]; then
+        echo "cluster ${version}/${cluster} is ${status}, start it or drop it manually" >&2
+        exit 1
+      fi
+      owner=$(/usr/lib/postgresql/${version}/bin/psql --port "${port}" -XAtq -d postgres \
+        -c "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '{{database_name}}'")
+      if [ -n "${owner}" ]; then
+        echo "${version} ${port} ${owner}"
+        break
+      fi
+    done
+  args:
+    executable: /bin/bash
+  register: pg_old_cluster
+  changed_when: false
+
+- set_fact:
+    pg_old_version: "{{ (pg_old_cluster.stdout.split() + ['', '', ''])[0] }}"
+    pg_old_port: "{{ (pg_old_cluster.stdout.split() + ['', '', ''])[1] }}"
+    pg_old_database_owner: "{{ (pg_old_cluster.stdout.split() + ['', '', ''])[2] }}"
+
+- name: dump, restore and verify
+  when: pg_old_version != ''
+  block:
+
+    - name: check free space (new cluster plus dump, about twice the database)
+      become: true
+      become_user: postgres
+      shell: |
+        set -euo pipefail
+        db=$(/usr/lib/postgresql/{{pg_old_version}}/bin/psql --port {{pg_old_port}} -XAtq -d postgres \
+          -c "SELECT pg_database_size('{{database_name}}')")
+        free=$(df --output=avail -B1 /var/lib/postgresql | tail -1)
+        echo "database ${db} bytes, free ${free} bytes"
+        [ "${free}" -gt $((db * 2)) ]
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: stop the leihs services
+      include_role:
+        name: stop-services
+
+    - include_tasks: install.yml
+
+    - name: upgrade directory (dump stays here as a fallback)
+      file:
+        path: "{{pg_upgrade_dir}}"
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: '0700'
+
+    - name: dump roles from {{pg_old_version}}
+      become: true
+      become_user: postgres
+      shell: >
+        {{pg_new_bin}}/pg_dumpall --port {{pg_old_port}} --roles-only
+        --file {{pg_upgrade_dir}}/roles.sql
+
+    - name: create the roles on {{postgres_version}}
+      become: true
+      become_user: postgres
+      shell: >
+        {{pg_new_bin}}/psql --port {{database_port}} -X -d postgres
+        -f {{pg_upgrade_dir}}/roles.sql
+      register: pg_roles_restore
+      # roles that exist already (postgres, or all of them on a rerun) are fine
+      failed_when: >
+        pg_roles_restore.rc != 0 or
+        (pg_roles_restore.stderr_lines | select('search', 'ERROR')
+          | reject('search', 'already exists') | list | length > 0)
+
+    - name: dump the leihs database from {{pg_old_version}}
+      become: true
+      become_user: postgres
+      shell: >
+        {{pg_new_bin}}/pg_dump --port {{pg_old_port}} --format custom
+        --file {{pg_upgrade_dir}}/{{database_name}}.pgbin {{database_name}}
+      async: 7200
+      poll: 10
+
+    - name: create the database on {{postgres_version}} with ICU collation
+      become: true
+      become_user: postgres
+      shell: |
+        set -euo pipefail
+        {{pg_new_bin}}/dropdb --port {{database_port}} --if-exists {{database_name}}
+        {{pg_new_bin}}/createdb --port {{database_port}} \
+          --owner {{pg_old_database_owner}} --encoding UTF8 --template template0 \
+          --locale-provider icu --icu-locale de-CH \
+          --lc-collate de_CH.UTF-8 --lc-ctype de_CH.UTF-8 \
+          {{database_name}}
+      args:
+        executable: /bin/bash
+
+    - name: restore the leihs database
+      become: true
+      become_user: postgres
+      shell: >
+        {{pg_new_bin}}/pg_restore --port {{database_port}}
+        --dbname {{database_name}} --exit-on-error --single-transaction
+        {{pg_upgrade_dir}}/{{database_name}}.pgbin
+      async: 7200
+      poll: 10
+
+    - name: update planner statistics
+      become: true
+      become_user: postgres
+      shell: >
+        {{pg_new_bin}}/vacuumdb --port {{database_port}}
+        --dbname {{database_name}} --analyze-in-stages
+      async: 3600
+      poll: 10
+
+    - name: compare the row counts of all tables
+      become: true
+      become_user: postgres
+      shell: |
+        set -euo pipefail
+        q="SELECT table_name || ' ' || (xpath('/row/c/text()', query_to_xml(
+             format('SELECT count(*) AS c FROM %I.%I', table_schema, table_name),
+             false, true, '')))[1]::text
+           FROM information_schema.tables
+           WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+           ORDER BY 1"
+        diff <({{pg_new_bin}}/psql --port {{pg_old_port}} -XAtq -d {{database_name}} -c "$q") \
+             <({{pg_new_bin}}/psql --port {{database_port}} -XAtq -d {{database_name}} -c "$q")
+        echo "row counts of $({{pg_new_bin}}/psql --port {{database_port}} -XAtq -d {{database_name}} -c "$q" | wc -l) tables match"
+      args:
+        executable: /bin/bash
+      async: 3600
+      poll: 10
+      changed_when: false
+
+- name: drop the clusters of versions below {{postgres_version}}
+  shell: |
+    set -euo pipefail
+    pg_lsclusters --no-header | while read -r version cluster rest; do
+      if [ "${version}" -lt {{postgres_version}} ]; then
+        echo "dropping ${version}/${cluster}"
+        pg_dropcluster --stop "${version}" "${cluster}"
+      fi
+    done
+  args:
+    executable: /bin/bash
+  register: pg_dropped_clusters
+  changed_when: "'dropping' in pg_dropped_clusters.stdout"
+
+- name: purge the packages of versions below {{postgres_version}}
+  apt:
+    pkg: "{{ item }}"
+    state: absent
+    purge: true
+  loop: "{{ ansible_facts.packages.keys() | select('match', '^postgresql-(client-)?[0-9]+$') | list }}"
+  when: item | regex_replace('^postgresql-(client-)?', '') | int < postgres_version | int
+
+# meta package, it pulls in an old server version
+- name: purge postgresql-contrib
+  apt:
+    pkg: postgresql-contrib
+    state: absent
+    purge: true

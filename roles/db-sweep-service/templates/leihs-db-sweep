@@ -3,7 +3,7 @@
 
 set -euxo pipefail
 
-psql --port 5415 -v ON_ERROR_STOP=1 -d {{database_name}} <<'SQL'
+psql --port {{database_port}} -v ON_ERROR_STOP=1 -d {{database_name}} <<'SQL'
 
 -- 1. Delete user_sessions older than 30 days
 DELETE FROM user_sessions

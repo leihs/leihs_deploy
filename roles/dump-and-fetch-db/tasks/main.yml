@@ -1,7 +1,7 @@
 - name: dump-db
   shell: |
     set -euxo
-    /usr/lib/postgresql/{{postgres_version}}/bin/pg_dump -F c -x -O --exclude-table audits -f /tmp/leihs-dump.pgbin {{database.database}}
+    /usr/lib/postgresql/{{postgres_version}}/bin/pg_dump --port {{database_port}} -F c -x -O --exclude-table audits -f /tmp/leihs-dump.pgbin {{database_name}}
 
 - name: fetch dump
   fetch:

@@ -1,7 +1,7 @@
 - name: check cluster locale provider
   become: yes
   become_user: postgres
-  shell: psql -p 5415 -XAtc "SELECT datlocprovider FROM pg_database WHERE datname = 'template0';"
+  shell: psql -p {{database_port}} -XAtc "SELECT datlocprovider FROM pg_database WHERE datname = 'template0';"
   register: pg_locale_provider
   changed_when: false
 
@@ -12,8 +12,8 @@
   shell: |
     set -e
     cd /tmp
-    psql -p 5415 -c "ALTER DATABASE postgres REFRESH COLLATION VERSION;"
-    psql -p 5415 -d template1 -c "
+    psql -p {{database_port}} -c "ALTER DATABASE postgres REFRESH COLLATION VERSION;"
+    psql -p {{database_port}} -d template1 -c "
       DO \$\$
       DECLARE r RECORD;
       BEGIN
@@ -27,6 +27,6 @@
         END LOOP;
       END \$\$;
     "
-    psql -p 5415 -c "ALTER DATABASE template1 REFRESH COLLATION VERSION;"
-    psql -p 5415 -c "UPDATE pg_database SET datcollversion = NULL WHERE datname = 'template0';"
+    psql -p {{database_port}} -c "ALTER DATABASE template1 REFRESH COLLATION VERSION;"
+    psql -p {{database_port}} -c "UPDATE pg_database SET datcollversion = NULL WHERE datname = 'template0';"
   changed_when: true

@@ -4,9 +4,19 @@
   package_facts:
     manager: auto
 
+- name: installed server versions below {{postgres_version}}
+  set_fact:
+    pg_old_versions: >-
+      {{ ansible_facts.packages.keys()
+         | select('match', '^postgresql-[0-9]+$')
+         | map('regex_replace', '^postgresql-', '') | map('int')
+         | select('lt', postgres_version | int) | sort | list }}
+
+- include_tasks: upgrade.yml
+  when: pg_old_versions | length > 0
+
 - include_tasks: install.yml
 
 - include_tasks: refresh_collation.yml
 
 - include_tasks: root_user.yml
-

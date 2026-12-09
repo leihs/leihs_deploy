@@ -1,8 +1,8 @@
-- name: install PG15
+- name: install PG{{postgres_version}}
   apt:
     pkg:
-      - postgresql-15
-      - postgresql-client-15
+      - postgresql-{{postgres_version}}
+      - postgresql-client-{{postgres_version}}
       - python3-psycopg2
       - libpq-dev
     state: present
@@ -11,11 +11,19 @@
   async: 300
   poll: 1
 
+# the package does not create it when clusters of other versions exist
+- name: create the main cluster
+  command: >
+    pg_createcluster --port {{database_port}} --start
+    {{postgres_version}} main
+  args:
+    creates: /etc/postgresql/{{postgres_version}}/main/postgresql.conf
+
 - name: configure default port
   lineinfile:
     dest: /etc/postgresql/{{postgres_version}}/main/postgresql.conf
     regex: ^port =
-    line: port = 5415
+    line: port = {{database_port}}
   register: pg_port
 
 - name: restart pg_server
@@ -23,6 +31,12 @@
     name: postgresql@{{postgres_version}}-main
     state: restarted
   when: pg_port.changed
+
+- name: pg_server is running and enabled
+  service:
+    name: postgresql@{{postgres_version}}-main
+    state: started
+    enabled: yes
 
 - name: configure default postgresql version
   template:

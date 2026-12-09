@@ -55,7 +55,9 @@ db_backup_on_deploy: No
 
 ### database service configuration #############################################
 
-postgres_version: 15
+# the port follows the version (5418 for 18), anything still using the port of
+# an older version fails fast
+postgres_version: 18
 leihs_database_user: leihs-database
 leihs_database_dir: "{{LEIHS_ROOT_DIR}}/database"
 leihs_database_clean_slate: false
@@ -90,7 +92,7 @@ leihs_master_secret: "{{ lookup('password', inventory_dir + '/' + 'master_secret
 
 database:
 database_host: localhost
-database_port: 5415
+database_port: "{{ 5400 + postgres_version | int }}"
 database_username: root
 database_password: root
 database_name: leihs
