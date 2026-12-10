@@ -117,8 +117,13 @@
           args:
             executable: /bin/bash
 
-        - name: no leihs service is running
-          shell: systemctl list-units 'leihs-*.service' --state=active --no-legend --plain
+        # the services using the database are bound to leihs-migration; others
+        # like an external authenticator (leihs-zhdkaad-auth) may keep running
+        - name: no leihs service using the database is running
+          shell: |
+            for unit in leihs-migration.service $(systemctl show -p BoundBy --value leihs-migration.service); do
+              if systemctl is-active --quiet "${unit}"; then echo "${unit}"; fi
+            done
           register: pg_active_leihs_services
           changed_when: false
           failed_when: pg_active_leihs_services.stdout | trim != ''
