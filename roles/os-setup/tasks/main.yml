@@ -22,4 +22,7 @@
 - include_tasks: ssh-keys.yml
   tags: [ssh-keys]
 
+- include_tasks: asdf-cleanup.yml
+  tags: [asdf-cleanup]
+
 
