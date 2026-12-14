@@ -1,3 +1,28 @@
+- name: check TOTP settings
+  assert:
+    that:
+      - leihs_my_totp_required_for in ['none', 'admins', 'all']
+      - leihs_my_totp_required_for == 'none' or leihs_my_totp_secret | length > 0
+    fail_msg: >-
+      leihs_my_totp_required_for must be none, admins or all, and anything
+      but none needs leihs_my_totp_secret
+
+# the configure role, which also creates this directory, runs after the install
+- name: create /etc/leihs
+  file:
+    path: /etc/leihs
+    state: directory
+    mode: 0755
+    owner: root
+
+- name: install TOTP environment (contains a secret)
+  template:
+    src: totp.env
+    dest: /etc/leihs/my-totp.env
+    owner: root
+    group: root
+    mode: 0600
+
 - template:
     src: leihs-my.service
     dest: /etc/systemd/system/leihs-my.service
