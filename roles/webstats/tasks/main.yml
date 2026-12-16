@@ -1,7 +1,7 @@
-- include_tasks: enabled.yml
+- import_tasks: enabled.yml
   when: webstats_enabled
 
-- include_tasks: disabled.yml
+- import_tasks: disabled.yml
   when: not webstats_enabled
 
 - name: reload reverse-proxy
