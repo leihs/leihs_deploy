@@ -1,0 +1,15 @@
+- name: remove webstats from the reverse proxy
+  file:
+    path: /etc/apache2/leihs/conf.d/leihs_100_webstats.conf
+    state: absent
+
+- name: remove webstats passwords
+  file:
+    path: /etc/leihs/webstats.htpasswd
+    state: absent
+
+# removes the periodic update too; the collected data in /var/lib/awstats stays
+- name: remove awstats
+  apt:
+    pkg: awstats
+    state: absent
