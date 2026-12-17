@@ -58,6 +58,11 @@ db_backup_on_deploy: No
 # the port follows the version (5418 for 18), anything still using the port of
 # an older version fails fast
 postgres_version: 18
+# upgrading from an older PostgreSQL version migrates the leihs database by
+# dump and restore (free space of about twice the database needed); true drops
+# the old clusters WITH THEIR DATA instead, for hosts which are restored from
+# a dump anyway
+postgres_upgrade_discard_old_data: false
 leihs_database_user: leihs-database
 leihs_database_dir: "{{LEIHS_ROOT_DIR}}/database"
 leihs_database_clean_slate: false

@@ -4,6 +4,9 @@
 # version). Only after the row counts of all tables match are the clusters and
 # packages of all versions below {{postgres_version}} removed. Safe to rerun
 # until then: the old cluster stays the source of truth.
+#
+# With postgres_upgrade_discard_old_data nothing is copied: the old clusters
+# are dropped with their data, see below.
 
 - set_fact:
     pg_new_bin: /usr/lib/postgresql/{{postgres_version}}/bin
@@ -40,7 +43,7 @@
     pg_old_database_owner: "{{ (pg_old_cluster.stdout.split() + ['', '', ''])[2] }}"
 
 - name: dump, restore and verify
-  when: pg_old_version != ''
+  when: pg_old_version != '' and not postgres_upgrade_discard_old_data
   block:
 
     # a run killed by a CI timeout leaves its async dump or restore running
@@ -244,6 +247,29 @@
               The upgrade to {{postgres_version}} failed (see above); the leihs
               database on {{pg_old_version}} is writable again, the services are
               stopped.
+
+# postgres_upgrade_discard_old_data: for hosts whose database gets restored
+# from a dump anyway (the dev hosts); the dump and restore above needs free
+# space of about twice the database, which they do not have. The old clusters
+# are dropped below WITHOUT copying anything; the deploy then creates an empty
+# seeded database on {{postgres_version}} unless a restore follows.
+- name: discard the old data instead of migrating it
+  when: postgres_upgrade_discard_old_data
+  block:
+
+    # same order as above: installing the package starts postgresql.service
+    # and with it the leihs services, so stop them afterwards
+    - include_tasks: install.yml
+
+    - name: stop the leihs services
+      include_role:
+        name: stop-services
+
+    - debug:
+        msg: >-
+          postgres_upgrade_discard_old_data is set: dropping the clusters below
+          {{postgres_version}} WITHOUT migrating the leihs database
+          {{ '(found on ' ~ pg_old_version ~ ')' if pg_old_version != '' else '' }}
 
 - name: drop the clusters of versions below {{postgres_version}}
   shell: |
