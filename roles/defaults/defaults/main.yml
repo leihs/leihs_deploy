@@ -28,6 +28,12 @@ restrict_access_via_basic_auth_passwords: {}
 leihs_external_hostname: "leihs.example.org"
 leihs_external_base_url: "https://{{leihs_external_hostname}}"
 
+# Banner on top of every page, e.g. "STAGING"; also asks search engines not
+# to index the instance. null: leave the admin setting untouched; "": remove.
+# Color: red, orange, green, blue, purple, gray or #rrggbb.
+leihs_instance_banner_text: null
+leihs_instance_banner_color: red
+
 # set this to true if leihs is behind an reverse proxy
 # which sets x_forwarded_for
 reverse_proxy_use_x_forwarded_for: false

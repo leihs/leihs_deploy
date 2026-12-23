@@ -9,3 +9,17 @@
   shell: |
     /usr/lib/postgresql/{{postgres_version}}/bin/psql --port {{database_port}} {{database_name}} -c \
       "UPDATE system_and_security_settings SET external_base_url='{{ leihs_external_base_url }}' WHERE id=0;"
+
+- name: DB settings -- set instance banner
+  community.postgresql.postgresql_query:
+    db: "{{database_name}}"
+    login_port: "{{database_port}}"
+    login_user: root
+    query: >
+      UPDATE system_and_security_settings
+      SET instance_banner_text = NULLIF(TRIM(%s), ''), instance_banner_color = %s
+      WHERE id = 0
+    positional_args:
+      - "{{ leihs_instance_banner_text }}"
+      - "{{ leihs_instance_banner_color }}"
+  when: leihs_instance_banner_text is not none
