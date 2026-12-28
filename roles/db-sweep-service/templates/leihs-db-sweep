@@ -9,18 +9,11 @@ psql --port {{database_port}} -v ON_ERROR_STOP=1 -d {{database_name}} <<'SQL'
 DELETE FROM user_sessions
 WHERE created_at < NOW() - INTERVAL '30 days';
 
--- 2. Delete audited_changes older than 2 years for specific tables
+-- 2. Delete audited_changes older than {{db_sweep_audits_after}} for specific tables
 DELETE FROM audited_changes
-WHERE created_at < NOW() - INTERVAL '2 years'
+WHERE created_at < NOW() - INTERVAL '{{db_sweep_audits_after}}'
   AND table_name IN (
-    'users',
-    'user_sessions',
-    'user_password_resets',
-    'groups',
-    'groups_users',
-    'reservations',
-    'orders',
-    'suspensions'
+    '{{ db_sweep_audits_tables | join("',\n    '") }}'
   );
 
 -- 3. Remove audited_responses with no matching audited_changes (by txid)
