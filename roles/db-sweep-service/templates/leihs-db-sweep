@@ -74,4 +74,35 @@ WHERE account_enabled = false
        OR extended_info IS NOT NULL);
 
 {% endif %}
+{% if db_sweep_retired_files_enabled %}
+-- 6. Delete attachments of items retired and not reserved for more than {{db_sweep_retired_files_after}}
+DELETE FROM attachments
+USING items
+WHERE items.id = attachments.item_id
+  AND items.retired < CURRENT_DATE - INTERVAL '{{db_sweep_retired_files_after}}'
+  AND NOT EXISTS (
+    SELECT 1 FROM reservations
+    WHERE reservations.item_id = items.id
+      AND reservations.end_date >= CURRENT_DATE - INTERVAL '{{db_sweep_retired_files_after}}'
+  );
+
+-- 7. Delete attachments and images of models whose items are all retired and
+--    which are not reserved for more than {{db_sweep_retired_files_after}};
+--    models without items are kept
+WITH unused_models AS (
+  SELECT model_id FROM items
+  GROUP BY model_id
+  HAVING bool_and(retired IS NOT NULL)
+     AND max(retired) < CURRENT_DATE - INTERVAL '{{db_sweep_retired_files_after}}'
+  EXCEPT
+  SELECT model_id FROM reservations
+  WHERE end_date >= CURRENT_DATE - INTERVAL '{{db_sweep_retired_files_after}}'
+), deleted_attachments AS (
+  DELETE FROM attachments
+  WHERE model_id IN (SELECT model_id FROM unused_models)
+)
+DELETE FROM images
+WHERE target_id IN (SELECT model_id FROM unused_models);
+
+{% endif %}
 SQL

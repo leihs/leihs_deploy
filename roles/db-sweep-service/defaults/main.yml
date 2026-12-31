@@ -4,3 +4,9 @@ db_sweep_service_enabled: yes
 # (the row is kept since contracts, reservations and orders refer to it)
 db_sweep_anonymize_users_enabled: yes
 db_sweep_anonymize_users_after: 2 years
+
+# delete attachments of retired items as well as images and attachments of models
+# whose items are all retired; the period starts with the retirement or the end
+# of the last reservation, whichever is later
+db_sweep_retired_files_enabled: yes
+db_sweep_retired_files_after: 2 years
